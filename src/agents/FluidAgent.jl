@@ -232,6 +232,7 @@ function work(agent::FluidAgent, session::Session; cache=nothing,
     on_drain_user_queue=noop,  # Called before each LLM call; pushes queued user messages directly into session. Returns true if messages were drained.
     on_admitted=noop,  # Called right before each LLM request dispatch, after all setup (sys-msg, tools, compaction, payload). Used to release a bounded-admission slot; must be idempotent.
     on_queue_empty=Returns(true),  # Called after no-tool-call response; returns true if queue is empty (break), false if messages pending (continue loop).
+    stop_after_tools=Returns(false),  # Called with Vector{ToolMessage} right after a native tool turn commits; true ends the loop cleanly (completed=true).
     on_steer=Returns(false),  # Called when the LLM stream was interrupted or returned tool calls; true = a STEER is pending (answer the queue now): what streamed is kept, pending tool calls are recorded as not run, and the loop goes on to drain. false = a real stop (rethrow) / nothing pending.
     on_meta_ai=noop,  # Called with (tokens, cost, elapsed) after each LLM response
     on_ai_message=noop,  # Called with each finished LLM response's assistant message (id = io.message_id), before it joins the session. Used to persist its provider reasoning state.
@@ -480,8 +481,12 @@ function work(agent::FluidAgent, session::Session; cache=nothing,
 
                 # Commit a native tool turn atomically. If collection is interrupted
                 # or fails, the session must not retain tool_use entries without results.
-                commit_native_tool_turn!(session, ai_msg) do
+                tool_msgs = commit_native_tool_turn!(session, ai_msg) do
                     collect_tool_messages(extractor; io)
+                end
+                if stop_after_tools(tool_msgs)
+                    completed = true
+                    break
                 end
             end
 
