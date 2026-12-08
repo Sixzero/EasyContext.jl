@@ -181,6 +181,7 @@ function _is_route_unavailable_error(msg::AbstractString)
     m = lowercase(msg)
     occursin(r"\bmodel \S+ isn't included in\b", m) || occursin("unknown provider for model", m) ||
         occursin(r"^(?:argumenterror: )?unknown provider: ", m) ||
+        occursin(r"^(?:argumenterror: )?provider \S+ does not host model ", m) ||  # catalog dropped the route (stored deepseek:…)
         occursin(r"^(?:argumenterror: )?api key not found in environment variable", m) ||
         occursin(r"\bmodel_not_found\b", m)
 end
