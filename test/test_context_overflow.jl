@@ -270,3 +270,25 @@ end
     @test !recover_from_rejected_reasoning!(ErrorException("API Error (500): boom"), conv, _cb())
     @test conv.messages[2].reasoning_items !== nothing
 end
+
+@testset "text-only model: images left out of the request" begin
+    using EasyContext: _is_image_input_unsupported, without_images, has_images, is_text_only_model, mark_text_only_model!
+    using OpenRouter: UserMessage, ToolMessage
+    for msg in ("API Error (400): Image input is not supported for this model",
+                "API Error (404): No endpoints found that support image input",
+                "API Error (400): deepseek-chat is not a multimodal model",
+                "API Error (422): unknown variant `image_url`, expected `text`")
+        @test _is_image_input_unsupported(ErrorException(msg))
+    end
+    @test !_is_image_input_unsupported(ErrorException("API Error (400): prompt is too long"))
+    @test !_is_image_input_unsupported(ErrorException("API Error (400): model does not support image format image/tiff"))
+    img = "data:image/png;base64,AAAA"
+    msgs = [UserMessage(content="", image_data=[img]), ToolMessage(content="shot", tool_call_id="c", image_data=[img]), UserMessage(content="hi")]
+    out = without_images(msgs)
+    @test !any(has_images, out) && all(has_images, msgs[1:2])     # the originals keep theirs
+    @test occursin("cannot read images", out[1].content) && startswith(out[2].content, "shot") && out[2].tool_call_id == "c"
+    @test out[3] === msgs[3]
+    @test !is_text_only_model("x/text-only-test")
+    mark_text_only_model!("x/text-only-test")
+    @test is_text_only_model("x/text-only-test")
+end

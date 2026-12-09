@@ -260,6 +260,26 @@ function image_count_excess(e)
     sent > limit ? sent - limit : nothing
 end
 
+# A text-only model was sent images ("Image input is not supported for this model",
+# OpenRouter "No endpoints found that support image input", vLLM "... is not a multimodal
+# model", DeepSeek "unknown variant `image_url`"). Learned per model for the process
+# lifetime: later requests to it go out without images instead of failing again.
+_is_image_input_unsupported(e) = occursin(
+    r"image input is not supported|support image input|not a multimodal model|does not support (image|vision) input|unknown variant .?image_url"i,
+    sprint(showerror, e))
+
+const TEXT_ONLY_MODELS = Base.Lockable(Set{String}())
+is_text_only_model(model::AbstractString) = @lock TEXT_ONLY_MODELS model in TEXT_ONLY_MODELS[]
+mark_text_only_model!(model::AbstractString) = (@lock TEXT_ONLY_MODELS push!(TEXT_ONLY_MODELS[], String(model)); nothing)
+
+const IMAGE_OMITTED_NOTE = "\n[Image not shown: the current model cannot read images. Use text output instead.]"
+has_images(m) = hasproperty(m, :image_data) && m.image_data !== nothing && !isempty(m.image_data)
+"""Request copy without images (the session keeps them, so an image-capable model still sees them)."""
+without_images(msgs::AbstractVector) = OpenRouter.AbstractMessage[without_images(m) for m in msgs]
+without_images(m::UserMessage) = has_images(m) ? UserMessage(; content=m.content * IMAGE_OMITTED_NOTE, m.name, m.document_data, m.extras) : m
+without_images(m::OpenRouter.ToolMessage) = has_images(m) ? OpenRouter.ToolMessage(; content=m.content * IMAGE_OMITTED_NOTE, m.tool_call_id, m.name, m.document_data, m.extras) : m
+without_images(m) = m
+
 """
     parse_context_overflow(msg) -> Union{Nothing,@NamedTuple{used::Int, limit::Int}}
 
@@ -414,7 +434,7 @@ function _extract_error_message(e)
     length(first_line) > 120 ? first_line[1:120] * "…" : first_line
 end
 
-function aigenerate_with_config(config::ModelConfig, prompt; 
+function _aigenerate_with_config(config::ModelConfig, prompt; 
                                request_id::Union{String, Nothing} = nothing,
                                on_retry=nothing,
                                capacity_cooldown::Bool=false,
@@ -431,7 +451,7 @@ function aigenerate_with_config(config::ModelConfig, prompt;
     end
 end
 
-function aigenerate_with_config(model::String, prompt; 
+function _aigenerate_with_config(model::String, prompt; 
                                request_id::Union{String, Nothing} = nothing,
                                on_retry=nothing,
                                capacity_cooldown::Bool=false,
@@ -445,5 +465,20 @@ function aigenerate_with_config(model::String, prompt;
     filtered_kwargs = NamedTuple(k => v for (k, v) in pairs(kwargs) if k != :api_kwargs)
     _aigen_with_retry(; on_retry, capacity_cooldown, streamcallback=get(kwargs, :streamcallback, nothing), model_name=model) do
         aigen(prompt, model; filtered_kwargs..., base_api_kwargs...)
+    end
+end
+
+"""Every LLM call: a model known to be text-only gets the prompt without images; one that
+rejects images (before streaming anything) is learned as such and the prompt resent without them."""
+function aigenerate_with_config(model::Union{String,ModelConfig}, prompt; kwargs...)
+    send(p) = _aigenerate_with_config(model, p; kwargs...)
+    (prompt isa AbstractVector && any(has_images, prompt)) || return send(prompt)
+    name = get_model_name(model)
+    is_text_only_model(name) && return send(without_images(prompt))
+    try send(prompt) catch e
+        cb = get(kwargs, :streamcallback, nothing)
+        (_is_image_input_unsupported(e) && (cb === nothing || isempty(cb))) || rethrow()
+        mark_text_only_model!(name)
+        send(without_images(prompt))
     end
 end
