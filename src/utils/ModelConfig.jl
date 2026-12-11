@@ -277,7 +277,7 @@ has_images(m) = hasproperty(m, :image_data) && m.image_data !== nothing && !isem
 """Request copy without images (the session keeps them, so an image-capable model still sees them)."""
 without_images(msgs::AbstractVector) = OpenRouter.AbstractMessage[without_images(m) for m in msgs]
 without_images(m::UserMessage) = has_images(m) ? UserMessage(; content=m.content * IMAGE_OMITTED_NOTE, m.name, m.document_data, m.extras) : m
-without_images(m::OpenRouter.ToolMessage) = has_images(m) ? OpenRouter.ToolMessage(; content=m.content * IMAGE_OMITTED_NOTE, m.tool_call_id, m.name, m.document_data, m.extras) : m
+without_images(m::OpenRouter.ToolMessage) = has_images(m) ? OpenRouter.ToolMessage(; content=m.content * IMAGE_OMITTED_NOTE, m.tool_call_id, m.name, m.document_data, m.audio_data, m.extras) : m
 without_images(m) = m
 
 """
