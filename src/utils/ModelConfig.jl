@@ -280,6 +280,14 @@ without_images(m::UserMessage) = has_images(m) ? UserMessage(; content=m.content
 without_images(m::OpenRouter.ToolMessage) = has_images(m) ? OpenRouter.ToolMessage(; content=m.content * IMAGE_OMITTED_NOTE, m.tool_call_id, m.name, m.document_data, m.audio_data, m.extras) : m
 without_images(m) = m
 
+# Last resort behind the agent's duration budget: the provider still counted too much
+# audio (OpenAI `audio_too_large`, all turns included). Resend this request without audio.
+_is_audio_too_large(e) = occursin(r"audio_too_large|combined audio input is too large"i, sprint(showerror, e))
+const AUDIO_OMITTED_NOTE = "\n[Audio not sent: the request held more audio than the model accepts. Re-run tfa-cat on a shorter clip.]"
+has_audio(m) = m isa OpenRouter.ToolMessage && m.audio_data !== nothing && !isempty(m.audio_data)
+without_audio(msgs::AbstractVector) = OpenRouter.AbstractMessage[without_audio(m) for m in msgs]
+without_audio(m) = has_audio(m) ? OpenRouter.ToolMessage(; content=m.content * AUDIO_OMITTED_NOTE, m.tool_call_id, m.name, m.image_data, m.document_data, m.extras) : m
+
 """
     parse_context_overflow(msg) -> Union{Nothing,@NamedTuple{used::Int, limit::Int}}
 
@@ -469,16 +477,26 @@ function _aigenerate_with_config(model::String, prompt;
 end
 
 """Every LLM call: a model known to be text-only gets the prompt without images; one that
-rejects images (before streaming anything) is learned as such and the prompt resent without them."""
+rejects images (before streaming anything) is learned as such and the prompt resent without them.
+A request rejected for too much audio is resent without audio (per request, nothing learned)."""
 function aigenerate_with_config(model::Union{String,ModelConfig}, prompt; kwargs...)
     send(p) = _aigenerate_with_config(model, p; kwargs...)
-    (prompt isa AbstractVector && any(has_images, prompt)) || return send(prompt)
+    prompt isa AbstractVector || return send(prompt)
+    images, audio = any(has_images, prompt), any(has_audio, prompt)
+    images || audio || return send(prompt)
     name = get_model_name(model)
-    is_text_only_model(name) && return send(without_images(prompt))
+    images && is_text_only_model(name) && return aigenerate_with_config(model, without_images(prompt); kwargs...)
     try send(prompt) catch e
         cb = get(kwargs, :streamcallback, nothing)
-        (_is_image_input_unsupported(e) && (cb === nothing || isempty(cb))) || rethrow()
-        mark_text_only_model!(name)
-        send(without_images(prompt))
+        cb === nothing || isempty(cb) || rethrow()
+        if images && _is_image_input_unsupported(e)
+            mark_text_only_model!(name)
+            aigenerate_with_config(model, without_images(prompt); kwargs...)
+        elseif audio && _is_audio_too_large(e)
+            @warn "Provider rejected request audio as too large — resending without audio" model=name
+            send(without_audio(prompt))
+        else
+            rethrow()
+        end
     end
 end

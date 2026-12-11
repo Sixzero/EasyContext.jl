@@ -292,3 +292,17 @@ end
     mark_text_only_model!("x/text-only-test")
     @test is_text_only_model("x/text-only-test")
 end
+
+@testset "too much audio: request resent without it" begin
+    using EasyContext: _is_audio_too_large, without_audio, has_audio
+    using OpenRouter: UserMessage, ToolMessage
+    @test _is_audio_too_large(ErrorException("""API Error (400): {"error":{"message":"The combined audio input is too large.","code":"audio_too_large"}}"""))
+    @test !_is_audio_too_large(ErrorException("API Error (400): prompt is too long"))
+    wav = "data:audio/wav;base64,AAAA"
+    msgs = [ToolMessage(content="clip", tool_call_id="c", image_data=["data:image/png;base64,AAAA"], audio_data=[wav]), UserMessage(content="hi")]
+    out = without_audio(msgs)
+    @test !any(has_audio, out) && has_audio(msgs[1])     # stored history keeps it
+    @test startswith(out[1].content, "clip") && occursin("Audio not sent", out[1].content)
+    @test out[1].tool_call_id == "c" && out[1].image_data == msgs[1].image_data
+    @test out[2] === msgs[2]
+end
