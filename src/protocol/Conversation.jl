@@ -44,10 +44,32 @@ function history_cut_start(messages, keep::Int)
 	start_index
 end
 
+# The native Persistent deadline is emitted once, not on every tool step.
+# Carry it across a cut within that turn, never across a new user request.
+function carry_deadline!(messages, start)
+    first_kept = messages[start]
+    first_kept isa Message && first_kept.reasoning_model == "gpt-6.3-astra(persistent)" || return
+    items = first_kept.reasoning_items
+    items === nothing && return
+    isdeadline(it) = get(it, "type", "") == "reasoning_deadline"
+    any(isdeadline, items) && return
+    for i in start-1:-1:1
+        m = messages[i]
+        m.role == :user && return
+        m.reasoning_model == first_kept.reasoning_model || continue
+        for item in Iterators.reverse(something(m.reasoning_items, Any[]))
+            isdeadline(item) || continue
+            first_kept.reasoning_items = Any[item; items]
+            return
+        end
+    end
+end
+
 function cut_history!(conv::CONV; keep=8) # never cuts between a tool_use and its tool_result
 	start_index = history_cut_start(conv.messages, keep)
 	length(conv.messages) <= keep && return conv.messages
 	kept = length(conv.messages) - start_index + 1
+	carry_deadline!(conv.messages, start_index)
 	conv.messages = conv.messages[start_index:end]
 	kept
 end

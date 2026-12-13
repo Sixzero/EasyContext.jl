@@ -333,6 +333,8 @@ function work(agent::FluidAgent, session::Session; cache=nothing,
             # the recoveries below (each send gets it, and it cannot loop: nothing is left to drop).
             # `pt_messages` is rebound so a later capacity fallback resends the cleaned request.
             send(msgs) = try generate(msgs) catch e
+                # Retrying without the deadline would silently start a new 24h budget.
+                endswith(get_model_name(agent.model), "(persistent)") && rethrow()
                 (!stop_requested(io) && recover_from_rejected_reasoning!(e, session, cb)) || rethrow()
                 pt_messages = rebuilt()
                 generate(pt_messages)
@@ -420,6 +422,8 @@ function work(agent::FluidAgent, session::Session; cache=nothing,
             end
 
             resumes = 0
+            response.finish_reason == "reasoning_deadline_exceeded" &&
+                error("Persistent reasoning reached its 24-hour deadline. Send a new message to continue.")
             # ── Post-response handling (native API tool calling) ──
             # Hard read-only boundary: with tool_choice="none" (provider might still return
             # tool_calls) or drop_tool_calls=true (cache-safe throwaway inference), NEVER
